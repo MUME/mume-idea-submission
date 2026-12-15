@@ -19,6 +19,8 @@ export interface Env {
   // The private review forum ("submitted-ideas") where a copy is mirrored on Submitted.
   SUBMITTED_CHANNEL_ID: string;
   COUNCIL_ROLE_ID: string;
+  // Channel the monthly report posts to (#white-council). Unset = no report.
+  WHITE_COUNCIL_CHANNEL_ID?: string;
   SESSION_SIGNING_KEY: string;
   ADMIN_TOKEN: string;
 }

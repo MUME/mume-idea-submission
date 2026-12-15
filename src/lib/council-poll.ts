@@ -133,7 +133,7 @@ async function closePollIfDone(env: Env, run: Run, ideaId: number, state: PollSt
   await setReviewTag(env, run, state.threadId, "Discussing");
 }
 
-export async function runCouncilPolls(env: Env): Promise<void> {
+export async function runCouncilPolls(env: Env): Promise<number> {
   const run: Run = { calls: 0 };
   // Close any finished polls (up to 3 calls each).
   const open = await env.CONFIG.list({ prefix: "poll:" });
@@ -142,7 +142,7 @@ export async function runCouncilPolls(env: Env): Promise<void> {
     if (!raw) continue;
     const state = JSON.parse(raw) as PollState;
     if (state.closed || state.endsAt > Math.floor(Date.now() / 1000)) continue;
-    if (run.calls + 3 > CALL_BUDGET) return; // the rest wait for the next hourly run
+    if (run.calls + 3 > CALL_BUDGET) return run.calls; // the rest wait for the next hourly run
     await closePollIfDone(env, run, Number(k.name.slice(5)), state).catch((e) => console.error(`close ${k.name} failed`, e));
   }
 
@@ -150,7 +150,8 @@ export async function runCouncilPolls(env: Env): Promise<void> {
   const cutoff = Math.floor(Date.now() / 1000) - POLL_DELAY_SECONDS;
   for (const idea of await ideasDueForPoll(env, cutoff)) {
     if (await env.CONFIG.get(pollKey(idea.id))) continue;
-    if (run.calls + 3 > CALL_BUDGET) return; // the rest open on the next hourly run
+    if (run.calls + 3 > CALL_BUDGET) return run.calls; // the rest open on the next hourly run
     await openPoll(env, run, idea).catch((e) => console.error(`open poll for idea ${idea.id} failed`, e));
   }
+  return run.calls;
 }

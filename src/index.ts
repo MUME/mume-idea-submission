@@ -2,6 +2,8 @@
 
 import type { Env } from "./types";
 import { runCouncilPolls } from "./lib/council-poll";
+import { runMonthlyReport } from "./lib/monthly-report";
+import { sweepHelpFiles } from "./lib/helpfiles";
 import { KV } from "./constants";
 import { assertValidConfig, loadConfigVersion, loadLiveConfig, saveConfig } from "./lib/config";
 import { verifyInteractionSignature } from "./discord/verify";
@@ -148,10 +150,19 @@ export default {
   // send the one-time 30-day "still open" notice to the Council.
   // Runs hourly: Council polls every hour, the daily jobs at 12:00 UTC only.
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runCouncilPolls(env).catch((e) => console.error("council polls failed", e)));
+    ctx.waitUntil(runHourly(env));
     if (new Date(event.scheduledTime).getUTCHours() === 12) ctx.waitUntil(runCron(env));
   },
 };
+
+// Hourly work shares one budget of outside calls (Workers free plan: 50 a run).
+async function runHourly(env: Env): Promise<void> {
+  const BUDGET = 45;
+  let used = 0;
+  used += await runCouncilPolls(env).catch((e) => { console.error("council polls failed", e); return 0; });
+  used += await runMonthlyReport(env, BUDGET - used - 15).catch((e) => { console.error("monthly report failed", e); return 0; });
+  await sweepHelpFiles(env, Math.min(15, BUDGET - used)).catch((e) => console.error("help sweep failed", e));
+}
 
 async function runCron(env: Env): Promise<void> {
   const pending = await ideasMissingThread(env);

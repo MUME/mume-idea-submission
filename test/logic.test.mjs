@@ -147,3 +147,19 @@ test("council poll passes when Yes is 3+ ahead of No", () => {
   assert.match(resultLine(22, 4, 1), /passed 4–1/);
   assert.match(resultLine(22, 2, 1), /did not pass \(2–1\)/);
 });
+
+import { helpText, parseTopics } from "../src/lib/helpfiles.ts";
+import { previousMonth } from "../src/lib/monthly-report.ts";
+
+test("help text ignores line wrapping, title and site footer", () => {
+  const a = "<h1>Eat</h1><article><pre>Syntax : eat\nquaff is an\nalias for drink.</pre>\nGenerated on Tue Dec 15 2026\nWhat is MUME?</article>";
+  const b = "<h1>Eat (new)</h1><article><pre>Syntax : eat\nquaff is an alias for\ndrink.</pre>\n\nGenerated on Wed Dec 16 2026</article>";
+  assert.equal(helpText(a), helpText(b));
+  assert.notEqual(helpText(a), helpText(a.replace("drink", "quaff")));
+  assert.deepEqual(parseTopics('<div class="content"><a href="eat">x</a><a href="subjects">y</a><a href="eat">z</a></div>'), ["eat"]);
+});
+
+test("monthly report covers the previous calendar month", () => {
+  assert.deepEqual(previousMonth(new Date("2027-01-01T00:30:00Z")), { month: "2026-12", from: Date.UTC(2026, 11, 1) / 1000, to: Date.UTC(2027, 0, 1) / 1000 });
+  assert.equal(previousMonth(new Date("2026-03-15T12:00:00Z")).month, "2026-02");
+});

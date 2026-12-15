@@ -18,6 +18,7 @@ rules = [
 # Non-secret vars. Secrets (tokens, keys) go through `wrangler secret put` — never here.
 [vars]
 PUBLIC_BASE_URL = "https://mume-idea-submission.mume-idea-submission.workers.dev"
+WHITE_COUNCIL_CHANNEL_ID = "1538662872165523518"
 
 # Daily cron (noon UTC): retries any idea row that never got its forum post, and
 # sends the one-time 30-day "still open" notice. Daily so that notice lands near
