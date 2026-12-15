@@ -1,6 +1,7 @@
 // MUME Idea Submission — Worker entry point (build spec §3).
 
 import type { Env } from "./types";
+import { runCouncilPolls } from "./lib/council-poll";
 import { KV } from "./constants";
 import { assertValidConfig, loadConfigVersion, loadLiveConfig, saveConfig } from "./lib/config";
 import { verifyInteractionSignature } from "./discord/verify";
@@ -145,8 +146,10 @@ export default {
 
   // Daily cron: retry any idea that committed but never got its forum post, and
   // send the one-time 30-day "still open" notice to the Council.
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runCron(env));
+  // Runs hourly: Council polls every hour, the daily jobs at 12:00 UTC only.
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runCouncilPolls(env).catch((e) => console.error("council polls failed", e)));
+    if (new Date(event.scheduledTime).getUTCHours() === 12) ctx.waitUntil(runCron(env));
   },
 };
 

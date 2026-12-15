@@ -138,3 +138,12 @@ test("embed: truncate and answerText resolve labels", () => {
   const affected = config.pages[1].fields.find((f) => f.id === "affected");
   assert.equal(answerText(affected, ["solo", "pve"]), "Solo players, PvE-focused players");
 });
+
+import { pollPasses, resultLine } from "../src/lib/council-poll.ts";
+
+test("council poll passes when Yes is 3+ ahead of No", () => {
+  for (const [y, n] of [[3, 0], [4, 1], [5, 2], [6, 0]]) assert.equal(pollPasses(y, n), true, `${y}-${n}`);
+  for (const [y, n] of [[2, 0], [3, 1], [0, 0], [4, 2], [1, 5]]) assert.equal(pollPasses(y, n), false, `${y}-${n}`);
+  assert.match(resultLine(22, 4, 1), /passed 4–1/);
+  assert.match(resultLine(22, 2, 1), /did not pass \(2–1\)/);
+});

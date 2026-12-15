@@ -23,7 +23,7 @@ PUBLIC_BASE_URL = "https://mume-idea-submission.mume-idea-submission.workers.dev
 # sends the one-time 30-day "still open" notice. Daily so that notice lands near
 # the 30-day mark rather than up to a week late.
 [triggers]
-crons = ["0 12 * * *"]
+crons = ["0 * * * *"]
 
 # --- Bindings --------------------------------------------------------------
 # Create these once, then paste the ids below:
@@ -53,7 +53,7 @@ name = "mume-idea-submission-staging"
 PUBLIC_BASE_URL = "https://mume-idea-submission-staging.mark-smith-1f9.workers.dev"
 
 [env.staging.triggers]
-crons = ["0 12 * * *"]
+crons = ["0 * * * *"]
 
 [[env.staging.d1_databases]]
 binding = "DB"
