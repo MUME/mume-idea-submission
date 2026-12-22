@@ -139,7 +139,7 @@ test("embed: truncate and answerText resolve labels", () => {
   assert.equal(answerText(affected, ["solo", "pve"]), "Solo players, PvE-focused players");
 });
 
-import { pollPasses, resultLine } from "../src/lib/council-poll.ts";
+import { pollPasses, resultLine, tally } from "../src/lib/council-poll.ts";
 
 test("council poll passes when Yes is 3+ ahead of No", () => {
   for (const [y, n] of [[3, 0], [4, 1], [5, 2], [6, 0]]) assert.equal(pollPasses(y, n), true, `${y}-${n}`);
@@ -162,4 +162,13 @@ test("help text ignores line wrapping, title and site footer", () => {
 test("monthly report covers the previous calendar month", () => {
   assert.deepEqual(previousMonth(new Date("2027-01-01T00:30:00Z")), { month: "2026-12", from: Date.UTC(2026, 11, 1) / 1000, to: Date.UTC(2027, 0, 1) / 1000 });
   assert.equal(previousMonth(new Date("2026-03-15T12:00:00Z")).month, "2026-02");
+});
+
+test("the author's own vote is left out of the poll result", () => {
+  assert.deepEqual(tally(["a", "b", "c"], ["d"], "a"), { yes: 2, no: 1, authorVote: "yes" });
+  assert.deepEqual(tally(["b", "c"], ["a", "d"], "a"), { yes: 2, no: 1, authorVote: "no" });
+  assert.deepEqual(tally(["b", "c"], ["d"], "a"), { yes: 2, no: 1, authorVote: undefined });
+  assert.deepEqual(tally(["b"], [], null), { yes: 1, no: 0, authorVote: undefined });
+  assert.match(resultLine(1, 3, 0, "yes"), /passed 3–0.*isn't counted/);
+  assert.doesNotMatch(resultLine(1, 3, 0), /author/);
 });

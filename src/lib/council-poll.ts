@@ -1,7 +1,8 @@
 // Council poll: 7 days after an idea enters Submitted, the bot opens a 7-day
 // Yes/No Discord poll in the idea's private review thread, tagging the White
 // Council. When it ends, the bot posts the result. Passing = Yes at least 3
-// ahead of No (3-0, 4-1, 5-2 …). The poll never changes the idea's status.
+// ahead of No (3-0, 4-1, 5-2 …), leaving out the idea author's own vote. The
+// poll never changes the idea's status.
 //
 // State lives in KV (poll:<ideaId>), one poll per idea, ever.
 
@@ -19,17 +20,30 @@ export interface PollState {
   messageId: string;
   openedAt: number;
   endsAt: number;
-  closed?: { yes: number; no: number; passed: boolean; at: number };
+  // yes/no leave out the author's vote; authorVote records it if they cast one.
+  closed?: { yes: number; no: number; passed: boolean; at: number; authorVote?: "yes" | "no" };
 }
 
 export function pollPasses(yes: number, no: number): boolean {
   return yes - no >= PASS_MARGIN;
 }
 
-export function resultLine(ideaId: number, yes: number, no: number): string {
+// Count votes without the idea author's own.
+export function tally(yesIds: string[], noIds: string[], authorId: string | null) {
+  const authorVote: "yes" | "no" | undefined =
+    authorId && yesIds.includes(authorId) ? "yes" : authorId && noIds.includes(authorId) ? "no" : undefined;
+  return {
+    yes: yesIds.length - (authorVote === "yes" ? 1 : 0),
+    no: noIds.length - (authorVote === "no" ? 1 : 0),
+    authorVote,
+  };
+}
+
+export function resultLine(ideaId: number, yes: number, no: number, authorVote?: "yes" | "no"): string {
+  const note = authorVote ? " The author's own vote isn't counted." : "";
   return pollPasses(yes, no)
-    ? `✅ Poll closed: Idea ${ideaId} passed ${yes}–${no}. Someone can take it forward.`
-    : `❌ Poll closed: Idea ${ideaId} did not pass (${yes}–${no}). It needed Yes to be at least ${PASS_MARGIN} ahead of No.`;
+    ? `✅ Poll closed: Idea ${ideaId} passed ${yes}–${no}. Someone can take it forward.${note}`
+    : `❌ Poll closed: Idea ${ideaId} did not pass (${yes}–${no}). It needed Yes to be at least ${PASS_MARGIN} ahead of No.${note}`;
 }
 
 // Ideas currently in Submitted, with a review thread, whose latest entry into
@@ -81,7 +95,7 @@ async function openPoll(env: Env, run: Run, idea: IdeaRow): Promise<void> {
   const msg = await discordJson<{ id: string }>(env, `/channels/${threadId}/messages`, {
     method: "POST",
     body: {
-      content: `🗳️ Idea ${idea.id} has been with the Council for 7 days. Vote below: it passes if Yes is at least ${PASS_MARGIN} ahead of No.${ping ? ` <@&${role}>` : ""}`,
+      content: `🗳️ Idea ${idea.id} has been with the Council for 7 days. Vote below: it passes if Yes is at least ${PASS_MARGIN} ahead of No. The author's own vote isn't counted.${ping ? ` <@&${role}>` : ""}`,
       allowed_mentions: ping ? { roles: [role] } : { parse: [] },
       poll: {
         question: { text: `Take Idea ${idea.id} forward?` },
@@ -99,50 +113,43 @@ async function openPoll(env: Env, run: Run, idea: IdeaRow): Promise<void> {
   await setReviewTag(env, run, threadId, "Voting");
 }
 
-interface PollMessage {
-  poll?: {
-    answers: { answer_id: number; poll_media: { text?: string } }[];
-    results?: { is_finalized: boolean; answer_counts: { id: number; count: number }[] };
-  };
+// Who picked an answer. Ids follow the order in openPoll: 1 = Yes, 2 = No.
+async function voters(env: Env, run: Run, state: PollState, answerId: 1 | 2): Promise<string[]> {
+  run.calls++;
+  const r = await discordJson<{ users: { id: string }[] }>(
+    env,
+    `/channels/${state.threadId}/polls/${state.messageId}/answers/${answerId}?limit=100`,
+  );
+  return r.users.map((u) => u.id);
 }
 
 async function closePollIfDone(env: Env, run: Run, ideaId: number, state: PollState): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   if (now < state.endsAt) return;
-  run.calls++;
-  const msg = await discordJson<PollMessage>(env, `/channels/${state.threadId}/messages/${state.messageId}`);
-  const p = msg.poll;
-  if (!p) return;
-  // Discord marks results final some time after expiry (and may be slow with no
-  // votes). Wait for that, but after an hour use the counts as they stand.
-  if (!p.results?.is_finalized && now < state.endsAt + 3600) return;
-  const counts = p.results?.answer_counts ?? [];
-  const count = (text: string) => {
-    const a = p.answers.find((x) => x.poll_media.text === text);
-    return counts.find((c) => c.id === a?.answer_id)?.count ?? 0;
-  };
-  const yes = count("Yes");
-  const no = count("No");
+  const idea = await env.DB.prepare("SELECT author_id FROM ideas WHERE id = ?").bind(ideaId).first<{ author_id: string }>();
+  const yesIds = await voters(env, run, state, 1);
+  const noIds = await voters(env, run, state, 2);
+  const { yes, no, authorVote } = tally(yesIds, noIds, idea?.author_id ?? null);
   run.calls++;
   await discordFetch(env, `/channels/${state.threadId}/messages`, {
     method: "POST",
-    body: { content: resultLine(ideaId, yes, no), allowed_mentions: { parse: [] } },
+    body: { content: resultLine(ideaId, yes, no, authorVote), allowed_mentions: { parse: [] } },
   });
-  state.closed = { yes, no, passed: pollPasses(yes, no), at: now };
+  state.closed = { yes, no, passed: pollPasses(yes, no), at: now, authorVote };
   await env.CONFIG.put(pollKey(ideaId), JSON.stringify(state));
   await setReviewTag(env, run, state.threadId, "Discussing");
 }
 
 export async function runCouncilPolls(env: Env): Promise<number> {
   const run: Run = { calls: 0 };
-  // Close any finished polls (up to 3 calls each).
+  // Close any finished polls (up to 5 calls each).
   const open = await env.CONFIG.list({ prefix: "poll:" });
   for (const k of open.keys) {
     const raw = await env.CONFIG.get(k.name);
     if (!raw) continue;
     const state = JSON.parse(raw) as PollState;
     if (state.closed || state.endsAt > Math.floor(Date.now() / 1000)) continue;
-    if (run.calls + 3 > CALL_BUDGET) return run.calls; // the rest wait for the next hourly run
+    if (run.calls + 5 > CALL_BUDGET) return run.calls; // the rest wait for the next hourly run
     await closePollIfDone(env, run, Number(k.name.slice(5)), state).catch((e) => console.error(`close ${k.name} failed`, e));
   }
 
