@@ -21,6 +21,8 @@ export interface Env {
   COUNCIL_ROLE_ID: string;
   // Channel the monthly report posts to (#white-council). Unset = no report.
   WHITE_COUNCIL_CHANNEL_ID?: string;
+  // Discord user ids (comma-separated) whose votes don't count in Council polls.
+  POLL_NON_VOTERS?: string;
   SESSION_SIGNING_KEY: string;
   ADMIN_TOKEN: string;
 }

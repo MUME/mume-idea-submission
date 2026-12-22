@@ -19,6 +19,8 @@ rules = [
 [vars]
 PUBLIC_BASE_URL = "https://mume-idea-submission.mume-idea-submission.workers.dev"
 WHITE_COUNCIL_CHANNEL_ID = "1538662872165523518"
+# Discord user ids whose votes are not counted in Council polls.
+POLL_NON_VOTERS = "733082288291577926,261725626594099210,228328780131860480"
 
 # Daily cron (noon UTC): retries any idea row that never got its forum post, and
 # sends the one-time 30-day "still open" notice. Daily so that notice lands near

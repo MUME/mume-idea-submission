@@ -164,11 +164,14 @@ test("monthly report covers the previous calendar month", () => {
   assert.equal(previousMonth(new Date("2026-03-15T12:00:00Z")).month, "2026-02");
 });
 
-test("the author's own vote is left out of the poll result", () => {
-  assert.deepEqual(tally(["a", "b", "c"], ["d"], "a"), { yes: 2, no: 1, authorVote: "yes" });
-  assert.deepEqual(tally(["b", "c"], ["a", "d"], "a"), { yes: 2, no: 1, authorVote: "no" });
-  assert.deepEqual(tally(["b", "c"], ["d"], "a"), { yes: 2, no: 1, authorVote: undefined });
-  assert.deepEqual(tally(["b"], [], null), { yes: 1, no: 0, authorVote: undefined });
-  assert.match(resultLine(1, 3, 0, "yes"), /passed 3–0.*isn't counted/);
-  assert.doesNotMatch(resultLine(1, 3, 0), /author/);
+test("author and non-voting members are left out of the poll result", () => {
+  assert.deepEqual(tally(["a", "b", "c"], ["d"], "a"), { yes: 2, no: 1, authorVote: "yes", nonVoters: 0 });
+  assert.deepEqual(tally(["b", "c"], ["a", "d"], "a"), { yes: 2, no: 1, authorVote: "no", nonVoters: 0 });
+  assert.deepEqual(tally(["b", "x"], ["d", "y"], "a", ["x", "y"]), { yes: 1, no: 1, authorVote: undefined, nonVoters: 2 });
+  assert.deepEqual(tally(["x", "b"], [], "x", ["x"]), { yes: 1, no: 0, authorVote: "yes", nonVoters: 0 }); // not taken off twice
+  assert.deepEqual(tally(["b"], [], null), { yes: 1, no: 0, authorVote: undefined, nonVoters: 0 });
+  assert.match(resultLine(1, 3, 0, true), /author's own vote isn't counted/);
+  assert.match(resultLine(1, 3, 0, false, 1), /Votes from non-voting members aren't counted/);
+  assert.match(resultLine(1, 3, 0, true, 1), /author and non-voting members/);
+  assert.doesNotMatch(resultLine(1, 3, 0), /counted/);
 });

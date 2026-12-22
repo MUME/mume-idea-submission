@@ -1,7 +1,8 @@
 // Council poll: 7 days after an idea enters Submitted, the bot opens a 7-day
 // Yes/No Discord poll in the idea's private review thread, tagging the White
 // Council. When it ends, the bot posts the result. Passing = Yes at least 3
-// ahead of No (3-0, 4-1, 5-2 …), leaving out the idea author's own vote. The
+// ahead of No (3-0, 4-1, 5-2 …), leaving out the idea author's own vote
+// and anyone in POLL_NON_VOTERS. The
 // poll never changes the idea's status.
 //
 // State lives in KV (poll:<ideaId>), one poll per idea, ever.
@@ -20,27 +21,39 @@ export interface PollState {
   messageId: string;
   openedAt: number;
   endsAt: number;
-  // yes/no leave out the author's vote; authorVote records it if they cast one.
-  closed?: { yes: number; no: number; passed: boolean; at: number; authorVote?: "yes" | "no" };
+  // yes/no leave out the author and non-voters; authorVote and nonVoters record
+  // what was left out.
+  closed?: { yes: number; no: number; passed: boolean; at: number; authorVote?: "yes" | "no"; nonVoters?: number };
 }
 
 export function pollPasses(yes: number, no: number): boolean {
   return yes - no >= PASS_MARGIN;
 }
 
-// Count votes without the idea author's own.
-export function tally(yesIds: string[], noIds: string[], authorId: string | null) {
+// Count votes without the idea author's own or those of non-voting members.
+// nonVoters is how many of the latter voted (an author is only counted once).
+export function tally(yesIds: string[], noIds: string[], authorId: string | null, excluded: string[] = []) {
   const authorVote: "yes" | "no" | undefined =
     authorId && yesIds.includes(authorId) ? "yes" : authorId && noIds.includes(authorId) ? "no" : undefined;
+  const notAuthor = (id: string) => id !== authorId;
+  const counts = (id: string) => notAuthor(id) && !excluded.includes(id);
   return {
-    yes: yesIds.length - (authorVote === "yes" ? 1 : 0),
-    no: noIds.length - (authorVote === "no" ? 1 : 0),
+    yes: yesIds.filter(counts).length,
+    no: noIds.filter(counts).length,
     authorVote,
+    nonVoters: [...yesIds, ...noIds].filter((id) => notAuthor(id) && excluded.includes(id)).length,
   };
 }
 
-export function resultLine(ideaId: number, yes: number, no: number, authorVote?: "yes" | "no"): string {
-  const note = authorVote ? " The author's own vote isn't counted." : "";
+export function resultLine(ideaId: number, yes: number, no: number, authorVoted = false, nonVoters = 0): string {
+  const note =
+    authorVoted && nonVoters
+      ? " Votes from the author and non-voting members aren't counted."
+      : authorVoted
+        ? " The author's own vote isn't counted."
+        : nonVoters
+          ? " Votes from non-voting members aren't counted."
+          : "";
   return pollPasses(yes, no)
     ? `✅ Poll closed: Idea ${ideaId} passed ${yes}–${no}. Someone can take it forward.${note}`
     : `❌ Poll closed: Idea ${ideaId} did not pass (${yes}–${no}). It needed Yes to be at least ${PASS_MARGIN} ahead of No.${note}`;
@@ -95,7 +108,7 @@ async function openPoll(env: Env, run: Run, idea: IdeaRow): Promise<void> {
   const msg = await discordJson<{ id: string }>(env, `/channels/${threadId}/messages`, {
     method: "POST",
     body: {
-      content: `🗳️ Idea ${idea.id} has been with the Council for 7 days. Vote below: it passes if Yes is at least ${PASS_MARGIN} ahead of No. The author's own vote isn't counted.${ping ? ` <@&${role}>` : ""}`,
+      content: `🗳️ Idea ${idea.id} has been with the Council for 7 days. Vote below: it passes if Yes is at least ${PASS_MARGIN} ahead of No. Votes from the author and non-voting members aren't counted.${ping ? ` <@&${role}>` : ""}`,
       allowed_mentions: ping ? { roles: [role] } : { parse: [] },
       poll: {
         question: { text: `Take Idea ${idea.id} forward?` },
@@ -129,13 +142,14 @@ async function closePollIfDone(env: Env, run: Run, ideaId: number, state: PollSt
   const idea = await env.DB.prepare("SELECT author_id FROM ideas WHERE id = ?").bind(ideaId).first<{ author_id: string }>();
   const yesIds = await voters(env, run, state, 1);
   const noIds = await voters(env, run, state, 2);
-  const { yes, no, authorVote } = tally(yesIds, noIds, idea?.author_id ?? null);
+  const excluded = (env.POLL_NON_VOTERS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const { yes, no, authorVote, nonVoters } = tally(yesIds, noIds, idea?.author_id ?? null, excluded);
   run.calls++;
   await discordFetch(env, `/channels/${state.threadId}/messages`, {
     method: "POST",
-    body: { content: resultLine(ideaId, yes, no, authorVote), allowed_mentions: { parse: [] } },
+    body: { content: resultLine(ideaId, yes, no, !!authorVote, nonVoters), allowed_mentions: { parse: [] } },
   });
-  state.closed = { yes, no, passed: pollPasses(yes, no), at: now, authorVote };
+  state.closed = { yes, no, passed: pollPasses(yes, no), at: now, authorVote, nonVoters };
   await env.CONFIG.put(pollKey(ideaId), JSON.stringify(state));
   await setReviewTag(env, run, state.threadId, "Discussing");
 }
