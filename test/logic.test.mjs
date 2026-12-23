@@ -149,7 +149,7 @@ test("council poll passes when Yes is 3+ ahead of No", () => {
 });
 
 import { helpText, parseTopics } from "../src/lib/helpfiles.ts";
-import { previousMonth } from "../src/lib/monthly-report.ts";
+import { previousMonth, countPoll, topPosters, splitMessage } from "../src/lib/monthly-report.ts";
 
 test("help text ignores line wrapping, title and site footer", () => {
   const a = "<h1>Eat</h1><article><pre>Syntax : eat\nquaff is an\nalias for drink.</pre>\nGenerated on Tue Dec 15 2026\nWhat is MUME?</article>";
@@ -174,4 +174,26 @@ test("author and non-voting members are left out of the poll result", () => {
   assert.match(resultLine(1, 3, 0, false, 1), /Votes from non-voting members aren't counted/);
   assert.match(resultLine(1, 3, 0, true, 1), /author and non-voting members/);
   assert.doesNotMatch(resultLine(1, 3, 0), /counted/);
+});
+
+test("monthly report: polls voted in and ignored", () => {
+  const s = { council: { a: "A", b: "B", n: "N" }, votes: {} };
+  countPoll(s, ["a", "n", "outsider"], null, ["n"]);
+  countPoll(s, ["a"], "a", ["n"]); // a's own idea: neither voted nor ignored
+  assert.deepEqual(s.votes, { a: [1, 0], b: [0, 2] });
+});
+
+test("monthly report: top three posters leave out the Council, ties by likes", () => {
+  const idea = (id, authorId) => ({ id, authorId, authorName: authorId.toUpperCase() });
+  const newIdeas = [idea(1, "c"), idea(2, "c"), idea(3, "x"), idea(4, "x"), idea(5, "y"), idea(6, "z"), idea(7, "w")];
+  assert.deepEqual(topPosters({ newIdeas, council: { c: "C" }, likes: { 5: [1, 0], 6: [4, 0], 7: [2, 9] } }), [
+    { name: "X", ideas: 2 }, { name: "Z", ideas: 1 }, { name: "W", ideas: 1 },
+  ]);
+});
+
+test("monthly report: long reports split between lines, nothing lost", () => {
+  const text = Array.from({ length: 90 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n");
+  const parts = splitMessage(text);
+  assert.ok(parts.length > 1 && parts.every((p) => p.length <= 2000));
+  assert.equal(parts.join("\n"), text);
 });

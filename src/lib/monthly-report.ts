@@ -16,19 +16,27 @@ export interface ReportState {
   month: string; // YYYY-MM
   from: number;
   to: number;
-  phase: "threads" | "reactions" | "polls" | "post" | "done";
+  phase: "threads" | "reactions" | "polls" | "ingame" | "post" | "done";
   council: Record<string, string>; // userId -> display name, as of the report
   threads: Thread[];
-  newIdeas: { id: number; title: string; threadId: string | null; messageId: string | null }[];
+  newIdeas: { id: number; title: string; threadId: string | null; messageId: string | null; authorId: string; authorName: string }[];
   titles: Record<string, string>;
   i: number;
   replies: number;
   perIdea: Record<string, number>;
-  wc: Record<string, number>;
+  wc: Record<string, number>; // council replies in the review forum
+  votes: Record<string, [number, number]>; // council member -> [polls voted in, polls ignored]
+  pollsRead: number;
+  inGame: number[]; // ideas newly tagged Done in the review forum
+  posted: number; // message parts already sent
   likes: Record<string, [number, number]>;
-  polls: { threadId: string; messageId: string }[];
+  polls: { threadId: string; messageId: string; authorId: string | null }[];
   counts?: { submitted: number; sent: number; reviewed: number; resolved: number; help: number };
 }
+
+// Ideas already listed as in the game by an earlier report: { ideaId: month }.
+export const IN_GAME_KEY = "report:in-game";
+export const IN_GAME_TAG = "Done";
 
 export const reportKey = (month: string) => `report:${month}`;
 
@@ -61,9 +69,9 @@ async function init(env: Env, month: string, from: number, to: number): Promise<
     after = page[page.length - 1].user.id;
   }
 
-  const ideas = (await env.DB.prepare("SELECT id, title, thread_id, message_id, review_thread_id, created_at FROM ideas WHERE created_at < ?")
+  const ideas = (await env.DB.prepare("SELECT id, title, author_id, author_name, thread_id, message_id, review_thread_id, created_at FROM ideas WHERE created_at < ?")
     .bind(to)
-    .all<{ id: number; title: string; thread_id: string | null; message_id: string | null; review_thread_id: string | null; created_at: number }>()).results ?? [];
+    .all<{ id: number; title: string; author_id: string; author_name: string; thread_id: string | null; message_id: string | null; review_thread_id: string | null; created_at: number }>()).results ?? [];
   const start = snowflake(from);
   const threads: Thread[] = [];
   const titles: Record<string, string> = {};
@@ -74,21 +82,93 @@ async function init(env: Env, month: string, from: number, to: number): Promise<
   }
   const newIdeas = ideas
     .filter((i) => i.created_at >= from)
-    .map((i) => ({ id: i.id, title: i.title, threadId: i.thread_id, messageId: i.message_id }));
+    .map((i) => ({ id: i.id, title: i.title, threadId: i.thread_id, messageId: i.message_id, authorId: i.author_id, authorName: i.author_name }));
 
-  const polls: { threadId: string; messageId: string }[] = [];
+  // Polls that finished in the month, so nobody is marked down for one still open.
+  const authors = new Map(ideas.map((i) => [i.id, i.author_id]));
+  const polls: ReportState["polls"] = [];
   const list = await env.CONFIG.list({ prefix: "poll:" });
   for (const k of list.keys) {
     const raw = await env.CONFIG.get(k.name);
     if (!raw) continue;
     const p = JSON.parse(raw) as PollState;
-    if (p.openedAt >= from && p.openedAt < to) polls.push({ threadId: p.threadId, messageId: p.messageId });
+    if (p.endsAt >= from && p.endsAt < to) {
+      polls.push({ threadId: p.threadId, messageId: p.messageId, authorId: authors.get(Number(k.name.slice(5))) ?? null });
+    }
   }
 
   return {
     calls,
-    state: { month, from, to, phase: "threads", council, threads, newIdeas, titles, i: 0, replies: 0, perIdea: {}, wc: {}, likes: {}, polls },
+    state: {
+      month, from, to, phase: "threads", council, threads, newIdeas, titles, i: 0, replies: 0, perIdea: {},
+      wc: {}, votes: {}, pollsRead: 0, inGame: [], posted: 0, likes: {}, polls,
+    },
   };
+}
+
+const nonVoterIds = (env: Env) => (env.POLL_NON_VOTERS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+
+// Credit one finished poll: each Council member either voted or ignored it.
+// Non-voting members, and the author on their own idea, are left out.
+export function countPoll(s: Pick<ReportState, "council" | "votes">, voted: string[], authorId: string | null, nonVoters: string[]): void {
+  for (const id of Object.keys(s.council)) {
+    if (id === authorId || nonVoters.includes(id)) continue;
+    const v = (s.votes[id] ??= [0, 0]);
+    v[voted.includes(id) ? 0 : 1]++;
+  }
+}
+
+// Ideas whose review thread is tagged Done and that no earlier report has listed.
+async function ideasInGame(env: Env, threads: Thread[]): Promise<{ ids: number[]; calls: number }> {
+  let calls = 1;
+  const forum = await discordJson<{ available_tags: { id: string; name: string }[] }>(env, `/channels/${env.SUBMITTED_CHANNEL_ID}`);
+  const tag = forum.available_tags.find((t) => t.name === IN_GAME_TAG)?.id;
+  if (!tag) return { ids: [], calls };
+  type T = { id: string; applied_tags?: string[]; thread_metadata?: { archive_timestamp: string } };
+  calls++;
+  const all = (await discordJson<{ threads: T[] }>(env, `/guilds/${env.DISCORD_GUILD_ID}/threads/active`)).threads;
+  let before = "";
+  for (let page = 0; page < 5; page++) {
+    calls++;
+    const r = await discordJson<{ threads: T[]; has_more: boolean }>(
+      env,
+      `/channels/${env.SUBMITTED_CHANNEL_ID}/threads/archived/public?limit=100${before && `&before=${encodeURIComponent(before)}`}`,
+    );
+    all.push(...r.threads);
+    before = r.threads[r.threads.length - 1]?.thread_metadata?.archive_timestamp ?? "";
+    if (!r.has_more || !before) break;
+  }
+  const done = new Set(all.filter((t) => t.applied_tags?.includes(tag)).map((t) => t.id));
+  const seen = JSON.parse((await env.CONFIG.get(IN_GAME_KEY)) ?? "{}") as Record<string, string>;
+  const ids = threads.filter((t) => t.kind === "review" && done.has(t.id) && !seen[t.idea]).map((t) => t.idea);
+  return { ids: ids.sort((a, b) => a - b), calls };
+}
+
+// The three people outside the Council who posted most ideas; ties go to
+// whoever's ideas got more 👍.
+export function topPosters(s: Pick<ReportState, "newIdeas" | "council" | "likes">): { name: string; ideas: number }[] {
+  const by = new Map<string, { name: string; ideas: number; likes: number }>();
+  for (const n of s.newIdeas) {
+    if (s.council[n.authorId]) continue;
+    const p = by.get(n.authorId) ?? { name: n.authorName, ideas: 0, likes: 0 };
+    p.name = n.authorName;
+    p.ideas++;
+    p.likes += s.likes[n.id]?.[0] ?? 0;
+    by.set(n.authorId, p);
+  }
+  return [...by.values()].sort((a, b) => b.ideas - a.ideas || b.likes - a.likes).slice(0, 3).map(({ name, ideas }) => ({ name, ideas }));
+}
+
+// Discord caps a message at 2,000 characters; split between lines.
+export function splitMessage(text: string, max = 2000): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  for (const line of text.split("\n")) {
+    if (cur && cur.length + 1 + line.length > max) { parts.push(cur); cur = line.slice(0, max); }
+    else cur = cur ? `${cur}\n${line}` : line.slice(0, max);
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
 }
 
 interface Msg { id: string; type: number; timestamp: string; author: { id: string; bot?: boolean } }
@@ -147,23 +227,35 @@ async function step(env: Env, s: ReportState, budget: number): Promise<number> {
   }
 
   if (s.phase === "polls") {
+    const nonVoters = nonVoterIds(env);
     while (s.i < s.polls.length && calls + 2 <= budget) {
       const p = s.polls[s.i++];
-      for (const answer of [1, 2]) {
-        calls++;
-        try {
+      const voted: string[] = [];
+      try {
+        for (const answer of [1, 2]) {
+          calls++;
           const r = await discordJson<{ users: { id: string }[] }>(
             env,
             `/channels/${p.threadId}/polls/${p.messageId}/answers/${answer}?limit=100`,
           );
-          for (const u of r.users) if (s.council[u.id]) s.wc[u.id] = (s.wc[u.id] ?? 0) + 1;
-        } catch {
-          /* poll gone */
+          voted.push(...r.users.map((u) => u.id));
         }
+      } catch {
+        continue; // poll gone
       }
+      s.pollsRead++;
+      countPoll(s, voted, p.authorId, nonVoters);
     }
-    if (s.i >= s.polls.length) s.phase = "post";
+    if (s.i >= s.polls.length) s.phase = "ingame";
     return calls;
+  }
+
+  if (s.phase === "ingame") {
+    if (budget < 8) return 0; // do it in one go on the next run
+    const r = await ideasInGame(env, s.threads);
+    s.inGame = r.ids;
+    s.phase = "post";
+    return r.calls;
   }
 
   if (s.phase === "post") {
@@ -176,12 +268,26 @@ async function step(env: Env, s: ReportState, budget: number): Promise<number> {
       resolved: await one("SELECT COUNT(DISTINCT idea_id) n FROM status_log WHERE to_status='resolved' AND created_at >= ? AND created_at < ?"),
       help: await helpFilesChanged(env, s.from, s.to),
     };
-    if (budget < 1) return 0;
-    calls++;
-    await discordFetch(env, `/channels/${env.WHITE_COUNCIL_CHANNEL_ID}/messages`, {
-      method: "POST",
-      body: { content: renderReport(s), allowed_mentions: { parse: [] } },
-    });
+    const parts = splitMessage(renderReport(s));
+    while (s.posted < parts.length && calls < budget) {
+      calls++;
+      try {
+        await discordFetch(env, `/channels/${env.WHITE_COUNCIL_CHANNEL_ID}/messages`, {
+          method: "POST",
+          body: { content: parts[s.posted], allowed_mentions: { parse: [] } },
+        });
+      } catch (e) {
+        console.error("monthly report post failed", e);
+        return Math.max(calls, budget); // stop here; the next hourly run retries this part
+      }
+      s.posted++;
+    }
+    if (s.posted < parts.length) return calls;
+    if (s.inGame.length) {
+      const seen = JSON.parse((await env.CONFIG.get(IN_GAME_KEY)) ?? "{}") as Record<string, string>;
+      for (const id of s.inGame) seen[id] = s.month;
+      await env.CONFIG.put(IN_GAME_KEY, JSON.stringify(seen));
+    }
     s.phase = "done";
     return calls;
   }
@@ -201,8 +307,15 @@ export function renderReport(s: ReportState): string {
   for (const [id, [u, d]] of Object.entries(s.likes)) eng[id] = (eng[id] ?? 0) + u + d;
   const top = Object.entries(eng).sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0])).slice(0, 5);
 
-  const ranked = Object.entries(s.wc).sort((a, b) => b[1] - a[1]);
-  const idle = Object.entries(s.council).filter(([id]) => !s.wc[id]).map(([, n]) => n).sort((a, b) => a.localeCompare(b));
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const members = Object.entries(s.council).map(([id, name]) => {
+    const replies = s.wc[id] ?? 0;
+    const [voted, ignored] = s.votes[id] ?? [0, 0];
+    return { name, replies, voted, ignored, canVote: !!s.votes[id], total: replies + voted };
+  });
+  const active = members.filter((x) => x.total > 0).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  const idle = members.filter((x) => !x.total).map((x) => x.name).sort((a, b) => a.localeCompare(b));
+  const posters = topPosters(s);
 
   const lines = [
     `## 📊 Ideas Bot · ${monthName} ${y}`,
@@ -218,19 +331,27 @@ export function renderReport(s: ReportState): string {
     lines.push("Most engaged:");
     top.forEach(([id, n], i) => lines.push(`${i + 1}. Idea ${id} · ${(s.titles[id] ?? "").slice(0, 70)} (${n})`));
   }
-  lines.push("", "**3. White Council**");
-  if (ranked.length) ranked.forEach(([id, n], i) => lines.push(`${i + 1}. ${s.council[id]} · ${n}`));
-  else lines.push("No Council activity this month.");
+  if (posters.length) {
+    lines.push("Top posters outside the Council:");
+    posters.forEach((p, i) => lines.push(`${i + 1}. ${p.name} · ${plural(p.ideas, "idea", "ideas")}`));
+  }
+  lines.push("", "**3. White Council**", `Active: **${active.length} of ${members.length}** · Polls finished: **${s.pollsRead}**`);
+  active.forEach((x, i) => {
+    const votes = x.canVote ? ` · ${plural(x.voted, "vote", "votes")} · ${x.ignored} ignored` : "";
+    lines.push(`${i + 1}. ${x.name} · ${plural(x.replies, "reply", "replies")}${votes}`);
+  });
   if (idle.length) lines.push(`No activity: ${idle.join(", ")}`);
   lines.push(
     "",
     "**4. Progression**",
     `Moved to Reviewed: **${c.reviewed}** · Moved to Resolved: **${c.resolved}**`,
+    `Went into the game: **${s.inGame.length}**`,
+    ...s.inGame.map((id) => `- Idea ${id} · ${(s.titles[id] ?? "").slice(0, 70)}`),
     "",
     "**5. Help files**",
     `Help files changed on mume.org: **${c.help}**`,
   );
-  return lines.join("\n").slice(0, 2000);
+  return lines.join("\n");
 }
 
 // Hourly: work on last month's report until it's posted. Returns calls used.
